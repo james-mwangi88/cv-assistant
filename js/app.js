@@ -1,0 +1,30 @@
+(() => {
+"use strict";
+const $=s=>document.querySelector(s), key="cvAssistantBackendUrl";
+const el={messages:$("#messages"),input:$("#messageInput"),form:$("#chatForm"),send:$("#sendButton"),notice:$("#chatNotice"),pill:$("#connectionPill"),status:$("#assistantStatus"),dialog:$("#settingsDialog"),url:$("#apiUrl"),toast:$("#toast")};
+let base=(localStorage.getItem(key)||"").replace(/\/+$/,""),busy=false,timer;
+function toast(s){el.toast.textContent=s;el.toast.classList.add("show");clearTimeout(timer);timer=setTimeout(()=>el.toast.classList.remove("show"),3200)}
+function connected(ok,msg){el.pill.querySelector(".status-dot").classList.toggle("online",ok);$("#connectionText").textContent=ok?"Connected":"Not connected";el.status.textContent=msg||(ok?"Ready to help!":"Waiting for connection");el.input.disabled=!ok||busy;el.send.disabled=!ok||busy;el.input.placeholder=ok?"Type your message…":"Connect to start chatting…";el.notice.classList.toggle("visible",!ok)}
+function add(text,role="assistant",typing=false){const row=document.createElement("div");row.className="message-row "+(role==="user"?"user-row":"assistant-row")+(typing?" typing":"");const avatar=document.createElement("div");avatar.className="message-avatar";avatar.textContent=role==="user"?"●":"✧";const content=document.createElement("div");content.className="message-content";const bubble=document.createElement("div");bubble.className="bubble "+(role==="user"?"user-bubble":"assistant-bubble");bubble.textContent=text;const time=document.createElement("time");time.textContent=typing?"":new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});content.append(bubble,time);row.append(avatar,content);el.messages.append(row);el.messages.scrollTop=el.messages.scrollHeight;return row}
+async function request(path,opts={}){const res=await fetch(base+path,{...opts,headers:{"Content-Type":"application/json",...(opts.headers||{})}});const raw=await res.text();let data={};try{data=raw?JSON.parse(raw):{}}catch{data={error:raw}}if(!res.ok)throw Error(data.error||data.message||"HTTP "+res.status);return data}
+async function check(){if(!base){connected(false);return}try{await request("/api/state");connected(true)}catch(e){connected(false);toast("Connection failed: "+e.message)}}
+function openSettings(){$("#apiUrl").value=base;el.dialog.showModal()}
+function jobId(d){return d.job_id||d.id||d.job?.id||d.job?.job_id}
+function reply(d){return d.reply||d.response||d.message||d.result||""}
+function finished(d){return ["completed","complete","done","success","failed","error","cancelled"].includes(String(d.status||d.state||"").toLowerCase())}
+async function poll(id,typing){const start=Date.now();try{while(Date.now()-start<180000){const d=await request("/api/jobs/"+encodeURIComponent(id));if(d.confirmation||d.pending_confirmation){const c=d.confirmation||d.pending_confirmation;typing.remove();add((c.message||c.prompt||c.description||"The assistant needs your approval.")+" (Confirmation controls are not yet wired to this backend response.)");}
+if(finished(d)){typing.remove();const text=reply(d);if(text)add(text);else if(d.error)add("Error: "+d.error);else add("Done.");return}await new Promise(r=>setTimeout(r,1100))}
+typing.remove();add("This is taking longer than expected. Check that your local assistant server is still running.");
+}catch(e){typing.remove();add("I couldn't retrieve the assistant's response: "+e.message)}finally{busy=false;connected(Boolean(base));el.input.focus()}}
+async function send(text){if(!base||busy||!text.trim())return;add(text,"user");el.input.value="";busy=true;connected(true,"Thinking…");const typing=add("Thinking…","assistant",true);try{const d=await request("/api/chat",{method:"POST",body:JSON.stringify({message:text.trim()})});const id=jobId(d);if(id)await poll(id,typing);else{typing.remove();if(reply(d))add(reply(d));else throw Error("No job ID or reply returned by the backend.");busy=false;connected(true)}}catch(e){typing.remove();add("I couldn't reach the assistant: "+e.message);busy=false;connected(Boolean(base))}}
+el.form.addEventListener("submit",e=>{e.preventDefault();send(el.input.value)});
+el.input.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();el.form.requestSubmit()}});
+$("#quickPrompts").addEventListener("click",e=>{const b=e.target.closest("[data-prompt]");if(b){if(!base)openSettings();else send(b.dataset.prompt)}});
+$("#openSettings").addEventListener("click",openSettings);el.pill.addEventListener("click",openSettings);
+$("#connectionForm").addEventListener("submit",async e=>{e.preventDefault();const value=el.url.value.trim().replace(/\/+$/,"");try{const u=new URL(value);if(!["https:","http:"].includes(u.protocol))throw Error("Enter an HTTPS ngrok URL.");base=value;await request("/api/state");localStorage.setItem(key,base);el.dialog.close();connected(true);toast("Connected to your CV assistant.")}catch(err){base="";connected(false);toast("Connection failed: "+err.message)}});
+$("#cancelSettings").addEventListener("click",()=>el.dialog.close());$("#closeSettings").addEventListener("click",()=>el.dialog.close());
+$("#helpButton").addEventListener("click",()=>$("#helpDialog").showModal());$("#helpDone").addEventListener("click",()=>$("#helpDialog").close());$("#closeHelp").addEventListener("click",()=>$("#helpDialog").close());
+$("#resetButton").addEventListener("click",async()=>{if(!base||busy)return toast("Connect first and wait for the current task to finish.");if(!confirm("Start a new conversation? This clears the assistant's current chat memory."))return;try{await request("/api/reset",{method:"POST",body:"{}"});el.messages.innerHTML="";add("Conversation reset. What would you like to work on today?");toast("New conversation started.")}catch(e){toast("Could not reset: "+e.message)}});
+$("#menuButton").addEventListener("click",()=>$(".nav-links").classList.toggle("open"));
+connected(false);check();
+})();
